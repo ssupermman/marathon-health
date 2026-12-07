@@ -111,12 +111,13 @@ dialog.rtd::backdrop{background:rgb(0 0 0/.45)}
   const listen=(c,f)=>{if(!subs.has(c))subs.set(c,[]);subs.get(c).push(f);setTimeout(f,0);return()=>{const a=subs.get(c);const i=a.indexOf(f);if(i>=0)a.splice(i,1)}};
   const docSnap=(id,v)=>({id,exists:v!==undefined,data:()=>clone(v),ref:null});
   const colSnap=(arr)=>({docs:arr.map(([id,v])=>docSnap(id,v)),empty:!arr.length,size:arr.length,metadata:{fromCache:false}});
+  const mark=(c,id)=>ls.set(P+'m:'+c+'/'+id,'1');
   const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
   function docRef(c,id){return{
     id,
-    async set(v,opt){const o=load(c);o[id]=opt&&opt.merge?{...(o[id]||{}),...clone(v)}:clone(v);save(c,o);notify(c)},
-    async update(v){const o=load(c);if(!o[id]){const e=new Error('없는 문서');e.code='not_found';throw e}o[id]={...o[id],...clone(v)};save(c,o);notify(c)},
-    async delete(){const o=load(c);delete o[id];save(c,o);notify(c)},
+    async set(v,opt){mark(c,id);const o=load(c);o[id]=opt&&opt.merge?{...(o[id]||{}),...clone(v)}:clone(v);save(c,o);notify(c)},
+    async update(v){mark(c,id);const o=load(c);if(!o[id]){const e=new Error('없는 문서');e.code='not_found';throw e}o[id]={...o[id],...clone(v)};save(c,o);notify(c)},
+    async delete(){mark(c,id);const o=load(c);delete o[id];save(c,o);notify(c)},
     async get(){return docSnap(id,load(c)[id])},
     onSnapshot(cb){return listen(c,()=>cb(docSnap(id,load(c)[id])))}
   }}
@@ -134,9 +135,9 @@ dialog.rtd::backdrop{background:rgb(0 0 0/.45)}
   const downloads={async save({filename,data}){const u=URL.createObjectURL(data instanceof Blob?data:new Blob([data]));const a=document.createElement('a');a.href=u;a.download=filename||'download';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);return{ok:true}}};
   const user={isOwner:async()=>true,can:async()=>true};
   window.claude={use:async n=>n==='db'?db:n==='downloads'?downloads:n==='user'?user:null};
-  /* 첫 실행 때 넣어 둘 기본 기록 */
+  /* 기본 기록 넣기: 이 기기에서 고친 문서는 덮어쓰지 않음 */
   window.MH_seed=function(seed,ver){if(!seed||ls.get(P+'seedVer')===ver)return;
-    for(const c of Object.keys(seed)){const o=load(c);for(const id of Object.keys(seed[c]))o[id]=seed[c][id];save(c,o)}
+    for(const c of Object.keys(seed)){const o=load(c);for(const id of Object.keys(seed[c]))if(!ls.get(P+'m:'+c+'/'+id))o[id]=seed[c][id];save(c,o)}
     ls.set(P+'seedVer',ver)};
   /* 백업: 이 기기에 저장된 기록 전체를 파일로 */
   window.MH_backup=function(){const out={app:P,at:new Date().toISOString(),c:{}};
@@ -148,35 +149,35 @@ dialog.rtd::backdrop{background:rgb(0 0 0/.45)}
 </script>
 <div id="appbody"></div>
 
-<div id="gate" style="position:fixed;inset:0;z-index:99;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:20px">
- <form id="gateF" class="card" style="width:min(380px,100%)">
-  <h2 style="margin:0 0 6px">마라톤 × 건강 관리</h2>
-  <p class="muted" style="margin:0 0 14px">비밀번호를 넣으면 기록이 열려요.</p>
-  <label style="display:block">비밀번호<input id="gateP" type="password" inputmode="numeric" autocomplete="current-password" style="display:block;width:100%;margin-top:6px;font-size:18px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)"></label>
-  <label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input type="checkbox" id="gateR"> 이 기기에서 기억하기</label>
-  <button class="btn" type="submit" style="width:100%;justify-content:center;background:var(--blue);color:#fff;border-color:var(--blue)">열기</button>
-  <p class="muted" id="gateM" aria-live="polite" style="margin:10px 0 0"></p>
- </form>
-</div>
-
-<script>
-(function(){
-const $=q=>document.querySelector(q),K='mh:pw',b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-async function open(pw){const v=await (await fetch('vault.json',{cache:'no-cache'})).json();
-  const km=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveKey']);
-  const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:b64(v.salt),iterations:v.iter,hash:'SHA-256'},km,{name:'AES-GCM',length:256},false,['decrypt']);
-  const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(v.iv)},key,b64(v.ct));return JSON.parse(new TextDecoder().decode(pt))}
-async function start(pw,remember){const m=$('#gateM');m.textContent='여는 중이에요…';
-  let B;try{B=await open(pw)}catch(e){m.textContent='비밀번호가 맞지 않아요.';try{localStorage.removeItem(K)}catch(_){}return}
-  try{if(remember)localStorage.setItem(K,pw);else localStorage.removeItem(K)}catch(_){}
-  MH_seed(B.seed,B.seedVer);const of=window.fetch.bind(window);
-  window.fetch=(u,o)=>String(u).split('?')[0].endsWith('data.json')?Promise.resolve(new Response(JSON.stringify(B.data),{headers:{'Content-Type':'application/json'}})):of(u,o);
-  $('#appbody').outerHTML=B.body;const s=document.createElement('script');s.textContent=B.app;document.body.appendChild(s);$('#gate').remove()}
-$('#gateF').addEventListener('submit',e=>{e.preventDefault();start($('#gateP').value,$('#gateR').checked)});
-let saved=null;try{saved=localStorage.getItem(K)}catch(_){}if(saved){$('#gateR').checked=true;start(saved,true)}else $('#gateP').focus();
-})();
-</script>
-
+    <div id="gate" style="position:fixed;inset:0;z-index:99;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:20px">
+     <form id="gateF" class="card" style="width:min(380px,100%)">
+      <h2 style="margin:0 0 6px">마라톤 × 건강 관리</h2>
+      <p class="muted" style="margin:0 0 14px">비밀번호를 넣으면 기록이 열려요.</p>
+      <label style="display:block">비밀번호<input id="gateP" type="password" inputmode="numeric" autocomplete="current-password" style="display:block;width:100%;margin-top:6px;font-size:18px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)"></label>
+      <label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input type="checkbox" id="gateR"> 이 기기에서 기억하기</label>
+      <button class="btn" type="submit" style="width:100%;justify-content:center;background:var(--blue);color:#fff;border-color:var(--blue)">열기</button>
+      <p class="muted" id="gateM" aria-live="polite" style="margin:10px 0 0"></p>
+     </form>
+    </div>
+    
+    <script>
+    (function(){
+    const $=q=>document.querySelector(q),K='mh:pw',b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+    async function open(pw){const v=await (await fetch('vault.json',{cache:'no-cache'})).json();
+      const km=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveKey']);
+      const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:b64(v.salt),iterations:v.iter,hash:'SHA-256'},km,{name:'AES-GCM',length:256},false,['decrypt']);
+      const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(v.iv)},key,b64(v.ct));return JSON.parse(new TextDecoder().decode(pt))}
+    async function start(pw,remember){const m=$('#gateM');m.textContent='여는 중이에요…';
+      let B;try{B=await open(pw)}catch(e){m.textContent='비밀번호가 맞지 않아요.';try{localStorage.removeItem(K)}catch(_){}return}
+      try{if(remember)localStorage.setItem(K,pw);else localStorage.removeItem(K)}catch(_){}
+      MH_seed(B.seed,B.seedVer);const of=window.fetch.bind(window);
+      window.fetch=(u,o)=>String(u).split('?')[0].endsWith('data.json')?Promise.resolve(new Response(JSON.stringify(B.data),{headers:{'Content-Type':'application/json'}})):of(u,o);
+      $('#appbody').outerHTML=B.body;const s=document.createElement('script');s.textContent=B.app;document.body.appendChild(s);$('#gate').remove()}
+    $('#gateF').addEventListener('submit',e=>{e.preventDefault();start($('#gateP').value,$('#gateR').checked)});
+    let saved=null;try{saved=localStorage.getItem(K)}catch(_){}if(saved){$('#gateR').checked=true;start(saved,true)}else $('#gateP').focus();
+    })();
+    </script>
+    
 <script>
 (function(){const $=q=>document.querySelector(q),msg=t=>{const m=$('#mhBakMsg');if(m)m.textContent=t};
 document.addEventListener('click',async e=>{
